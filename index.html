@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Magic Card 2027 — Прикоснись к волшебству</title>
+<link rel="preload" as="image" href="images/cover-fast.webp" type="image/webp" fetchpriority="high">
 <!--
 Copyright (c) 2011, Denis Masharov <denis.masharov@gmail.com> & Marck Fogel,
 with Reserved Font Name "Marck Script".
@@ -158,6 +159,13 @@ article{overflow-wrap:anywhere}
 @keyframes wait-for-greeting{from{visibility:hidden}to{visibility:visible}}
 @media(prefers-reduced-motion:reduce){.skip-writing{display:none!important}}
 .approved-cover{display:block;width:100%;height:auto}
+.intro:not(.cover-ready) .stage{visibility:hidden;pointer-events:none}
+.intro.cover-ready .intro-loading{display:none}
+.intro-loading{position:relative;z-index:1;margin:0;padding:16px;text-align:center;color:#f6dfa9;font:1rem/1.5 Georgia,serif}
+.intro-loading button{display:inline-block;margin-top:12px}
+.intro-loading button[hidden]{display:none}
+/* The greeting's decorative image may only load after the cover is displayed. */
+main:not(.cover-visible):not(.open) .frame-art{display:none}
 .branch-curtain{position:fixed;inset:0;z-index:5;display:grid;place-items:center;overflow:hidden}
 .branch-curtain[hidden],.return-to-intro[hidden],.continue-magic[hidden]{display:none}
 .return-to-intro{position:absolute;bottom:clamp(16px,5vh,42px);margin:0;box-shadow:0 3px 20px #000a}
@@ -187,6 +195,8 @@ background:radial-gradient(ellipse,#ffeeb172,transparent 68%);mix-blend-mode:scr
 .track-credit{position:absolute;bottom:5px;margin:0;padding:2px 8px;max-width:100%;font:clamp(.65rem,1.8vw,.82rem) Georgia,serif;text-align:center;color:#fff4db;background:#071d16e8;border-radius:10px;z-index:1}
 .track-credit a{color:inherit;text-underline-offset:.18em}
 .track-credit[hidden]{display:none}
+/* Personal greeting: stays within the existing greeting style. */
+article .recipient-name{font-size:clamp(2.04rem,3.9vw,2.67rem);line-height:1.24;text-align:center;text-wrap:balance;color:#ffdb8d;margin:0 0 .58em;overflow-wrap:anywhere}
 </style>
 </head>
 <body>
@@ -206,10 +216,11 @@ background:radial-gradient(ellipse,#ffeeb172,transparent 68%);mix-blend-mode:scr
 <button type="button" class="continue-magic" hidden>Продолжи Волшебство...</button>
 </section>
 <button type="button" class="replay skip-writing" hidden>Показать весь текст</button>
-<section class="intro" aria-label="Новогодняя заставка">
+<section class="intro" aria-label="Новогодняя заставка" aria-busy="true">
+<div class="intro-loading" role="status" aria-live="polite"><span>Загружается открытка…</span><br><button type="button" class="replay cover-retry" hidden>Повторить</button></div>
 <div class="stage">
-<img class="approved-cover" alt="" width="1254" height="1254" src="images/cover.png">
-<button type="button" class="trigger" aria-label="Прикоснись к волшебству"></button>
+<img class="approved-cover" alt="" width="1254" height="1254" src="images/cover-fast.webp" data-fallback="images/cover.png" fetchpriority="high" decoding="async" loading="eager">
+<button type="button" class="trigger" aria-label="Прикоснись к волшебству" disabled></button>
 </div>
 </section>
 <section class="branch-curtain" aria-label="Еловые ветви" tabindex="-1" hidden>
@@ -219,12 +230,66 @@ background:radial-gradient(ellipse,#ffeeb172,transparent 68%);mix-blend-mode:scr
 </section>
 </main>
 <button class="replay music-toggle" type="button" aria-label="Звук" aria-pressed="false" hidden>Звук выкл.</button>
-<audio id="card-music" preload="auto" loop src="audio/card-music.mp3"></audio>
+<audio id="card-music" preload="none" loop src="audio/card-music.mp3"></audio>
 <script>
 const main = document.querySelector('main');
 const intro = document.querySelector('.intro');
 const greeting = document.querySelector('.greeting');
 const trigger = document.querySelector('.trigger');
+// Complete download + decode before exposing the artwork, even on a slow connection.
+const coverImage = intro.querySelector('.approved-cover');
+const coverLoadingText = intro.querySelector('.intro-loading span');
+const coverRetry = intro.querySelector('.cover-retry');
+function waitForCoverImage(image) {
+  const loaded = new Promise((resolve, reject) => {
+    if (image.complete) {
+      if (image.naturalWidth > 0) resolve();
+      else reject(new Error('Cover image unavailable'));
+      return;
+    }
+    function cleanup() { image.removeEventListener('load', onLoad); image.removeEventListener('error', onError); }
+    function onLoad() { cleanup(); resolve(); }
+    function onError() { cleanup(); reject(new Error('Cover image unavailable')); }
+    image.addEventListener('load', onLoad, {once:true});
+    image.addEventListener('error', onError, {once:true});
+  });
+  return loaded.then(() => typeof image.decode === 'function' ? image.decode() : undefined);
+}
+async function revealCover() {
+  intro.setAttribute('aria-busy','true');
+  coverLoadingText.textContent = 'Загружается открытка…';
+  coverRetry.hidden = true;
+  try {
+    try { await waitForCoverImage(coverImage); }
+    catch (error) {
+      // The unmodified original also supports browsers without WebP and partial uploads.
+      coverImage.src = coverImage.dataset.fallback;
+      await waitForCoverImage(coverImage);
+    }
+    intro.classList.add('cover-ready');
+    intro.setAttribute('aria-busy','false');
+    trigger.disabled = false;
+    // Give the decoded cover a paint cycle before initiating decorative/animation requests.
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      main.classList.add('cover-visible');
+      window.startCardAssets?.().catch(error => console.warn('Magic Card: background loading failed', error));
+    }));
+    return true;
+  } catch (error) {
+    intro.setAttribute('aria-busy','false');
+    coverLoadingText.textContent = 'Не удалось загрузить открытку.';
+    coverRetry.hidden = false;
+    return false;
+  }
+}
+coverRetry.addEventListener('click', () => {
+  // Refresh only the failed cover request; the recipient parameters remain unchanged.
+  const fallback = new URL(coverImage.dataset.fallback, location.href);
+  fallback.searchParams.set('retry', Date.now());
+  coverImage.src = fallback.href;
+  revealCover();
+});
+revealCover();
 const skipWriting = document.querySelector('.skip-writing');
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 let writingTimer;
@@ -235,6 +300,30 @@ const slideDuration = 760;
 main.style.setProperty("--slide-duration", slideDuration + "ms");
 const inkStart = introPause + slideDuration;
 const inkInterval = 10;
+
+// Magic Card 2027: recipient ID takes priority; URL n and p are the fallback.
+const cardRecipients = {"1":["Дорогая Мамуля!",0],"2":["Дорогие Николай и Татьяна!",1],"3":["Миша",0],"4":["Серёжа",0],"5":["Пётр",0],"6":["Лена",0],"7":["Таня",0],"8":["Дорогие Настя и Пьер!",1],"9":["Оля",0],"10":["Лёшенька",0],"11":["Дорогие Джалиль и Диляра!",1],"12":["Дорогие Кира и Настя!",1]};
+const cardPluralText = ["В преддверии Нового года хочу пожелать вам немного волшебства.","Пусть в наступающем году в вашей жизни будет больше того, что невозможно купить: времени с близкими, искренних разговоров, вдохновения, душевного спокойствия и счастливых мгновений.","Пусть невозможное становится возможным, случайные встречи — судьбоносными, смелые идеи обретают форму, мечты становятся планами, а планы — прекрасной реальностью.","Пусть новый год будет щедр на добрые события, красивые истории и моменты, которые захочется сохранить в памяти навсегда.","Берегите себя и своих близких, верьте в хорошее и не переставайте удивляться чудесам.","И пусть в вашей жизни обязательно случится своё маленькое чудо!"];
+(function personalizeGreeting() {
+  const params = new URLSearchParams(location.search);
+  const rawId = params.get('i');
+  const numericId = rawId !== null && /^\d+$/.test(rawId) ? Number(rawId) : NaN;
+  const hasId = Number.isSafeInteger(numericId) && numericId > 0 &&
+    Object.prototype.hasOwnProperty.call(cardRecipients, String(numericId));
+  const recipient = hasId ? cardRecipients[String(numericId)] :
+    [(params.get('n') || ''), params.get('p') === '1' ? 1 : 0];
+  const name = recipient[0].trim();
+  if (!name) return; // Keep original anonymous scene exactly as supplied.
+  const article = greeting.querySelector('article');
+  const lines = [...article.querySelectorAll('p')];
+  if (recipient[1] === 1) {
+    lines.forEach((line, k) => { line.textContent = cardPluralText[k]; });
+  }
+  const address = document.createElement('p');
+  address.className = 'recipient-name';
+  address.textContent = name;
+  article.insertBefore(address, lines[0]);
+})();
 
 for (const line of greeting.querySelectorAll('p, h1')) {
   const text = line.textContent;
@@ -313,6 +402,7 @@ musicToggle.addEventListener('click',()=>{
 });
 
 trigger.addEventListener('click',()=>{
+  window.startCardAssets?.().catch(error => console.warn('Magic Card: background loading failed', error));
   showGreeting(true);
   musicToggle.hidden=false;
   if(musicEnabled)playMusic();
@@ -323,8 +413,24 @@ const continueMagic=document.querySelector('.continue-magic');
 const returnToIntro=document.querySelector('.return-to-intro');
 const trackCredit=document.querySelector('.track-credit');
 
-continueMagic.addEventListener('click',()=>{
-  if(!window.playFirCard)return;
+const continueMagicLabel = continueMagic.textContent;
+continueMagic.addEventListener('click',async ()=>{
+  if (!window.playFirCard) {
+    continueMagic.disabled = true;
+    continueMagic.setAttribute('aria-busy','true');
+    continueMagic.textContent = 'Загрузка продолжения…';
+    try {
+      await window.startCardAssets();
+      continueMagic.textContent = continueMagicLabel;
+    } catch (error) {
+      continueMagic.textContent = 'Повторить загрузку';
+      console.warn('Magic Card: continuation loading failed', error);
+      return;
+    } finally {
+      continueMagic.disabled = false;
+      continueMagic.removeAttribute('aria-busy');
+    }
+  }
   finishWriting();
   branchCurtain.hidden=false;
   branchCurtain.focus({preventScroll:true});
@@ -346,7 +452,11 @@ reducedMotion.addEventListener('change',()=> {
 });
 
 </script>
-<script>const c=document.querySelector("#fir-card"),g=c.getContext("2d");Promise.all([["images/fir-layer-01.png",0,0,0.033549422795674494,0.1564882311487981],["images/fir-layer-02.png",1,0,0.23869738967097243,-0.07291471575056888],["images/fir-layer-03.png",0,160,0.34791961035128666,-0.1680207458082683],["images/fir-layer-04.png",1,160,0.26068706215391263,0.18231471883240843],["images/fir-layer-05.png",0,320,0.19945239573691617,0.030585963563335122],["images/fir-layer-06.png",1,320,0.3705276831754147,-0.19826500830159755],["images/fir-layer-07.png",0,480,0.31500580667285516,-0.05489260447905056],["images/fir-layer-08.png",1,480,0.277657614302662,0.0017641508680601437],["images/fir-layer-09.png",0,640,0.16869861078853654,-0.06072981555048834],["images/fir-layer-10.png",1,640,0.1890394731001181,-0.21256122836496738],["images/fir-layer-11.png",0,800,0.29705849490922803,0.0371961403531936],["images/fir-layer-12.png",1,800,0.010077992952465076,0.10516874451430921],["images/fir-layer-13.png",0,960,0.21745502388917612,0.1349949009693204],["images/fir-layer-14.png",1,960,0.1860479758335501,0.09069770307778277],["images/fir-layer-15.png",0,1120,0.3378781829671367,0.21840341214016243],["images/fir-layer-16.png",1,1120,0.16157666220403122,-0.059097021612849576],["images/fir-layer-17.png",0,1280,0.37676964503562527,-0.16508786828494065],["images/fir-layer-18.png",1,1280,0.37470277753411924,0.09214759740612824]].map(async ([url,...rest])=>{let im=new Image();im.src=url;await im.decode();return [im,...rest]})).then(async A=>{
+<script>const c=document.querySelector("#fir-card"),g=c.getContext("2d");
+let cardAssetsPromise = null;
+window.startCardAssets = () => {
+  if (cardAssetsPromise) return cardAssetsPromise;
+  cardAssetsPromise = Promise.all([["images/fir-layer-01.png",0,0,0.033549422795674494,0.1564882311487981],["images/fir-layer-02.png",1,0,0.23869738967097243,-0.07291471575056888],["images/fir-layer-03.png",0,160,0.34791961035128666,-0.1680207458082683],["images/fir-layer-04.png",1,160,0.26068706215391263,0.18231471883240843],["images/fir-layer-05.png",0,320,0.19945239573691617,0.030585963563335122],["images/fir-layer-06.png",1,320,0.3705276831754147,-0.19826500830159755],["images/fir-layer-07.png",0,480,0.31500580667285516,-0.05489260447905056],["images/fir-layer-08.png",1,480,0.277657614302662,0.0017641508680601437],["images/fir-layer-09.png",0,640,0.16869861078853654,-0.06072981555048834],["images/fir-layer-10.png",1,640,0.1890394731001181,-0.21256122836496738],["images/fir-layer-11.png",0,800,0.29705849490922803,0.0371961403531936],["images/fir-layer-12.png",1,800,0.010077992952465076,0.10516874451430921],["images/fir-layer-13.png",0,960,0.21745502388917612,0.1349949009693204],["images/fir-layer-14.png",1,960,0.1860479758335501,0.09069770307778277],["images/fir-layer-15.png",0,1120,0.3378781829671367,0.21840341214016243],["images/fir-layer-16.png",1,1120,0.16157666220403122,-0.059097021612849576],["images/fir-layer-17.png",0,1280,0.37676964503562527,-0.16508786828494065],["images/fir-layer-18.png",1,1280,0.37470277753411924,0.09214759740612824]].map(async ([url,...rest])=>{let im=new Image();im.src=url;await im.decode();return [im,...rest]})).then(async A=>{
 const closedFir = document.createElement('canvas');
 closedFir.width = c.width;
 closedFir.height = c.height;
@@ -947,6 +1057,12 @@ window.stopFirCard = () => {
   g.clearRect(0,0,720,1280);
   branchCurtain.style.setProperty('--veil',0);
 };
-})</script>
+}).catch(error => {
+  cardAssetsPromise = null;
+  throw error;
+});
+  return cardAssetsPromise;
+};
+</script>
 </body>
 </html>
